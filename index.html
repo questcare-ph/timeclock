@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Attendance</title>
+<style>
+:root{
+  --bg:#f3f1ec; --card:#ffffff; --text:#1c2321; --muted:#5f6b67; --line:#d8d5cc;
+  --in:#1f7a4d; --out:#a8431c; --ok:#1f7a4d; --warn:#9a6200; --bad:#b0281d;
+  color-scheme:light dark; box-sizing:border-box;
+  padding-top:env(safe-area-inset-top,0px); padding-bottom:env(safe-area-inset-bottom,0px);
+}
+@media (prefers-color-scheme:dark){
+  :root{--bg:#161b19; --card:#1f2623; --text:#ecefed; --muted:#9aa8a2; --line:#34403b;
+        --in:#3fb27a; --out:#e8895a; --ok:#3fb27a; --warn:#e3a93a; --bad:#f07a70;}
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:440px;margin:0 auto;padding:18px 16px 32px}
+h1{font-size:22px;margin:0 0 2px}
+.sub{color:var(--muted);margin:0 0 16px;font-size:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:12px}
+label{display:block;font-size:13px;color:var(--muted);margin-bottom:4px}
+input{width:100%;font-size:16px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text)}
+.row{display:flex;gap:10px}
+.row>div{flex:1}
+.loc{font-size:14px;margin:0 0 10px;font-weight:600}
+.loc.ok{color:var(--ok)} .loc.warn{color:var(--warn)} .loc.bad{color:var(--bad)}
+video{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:10px;background:#000;transform:scaleX(-1)}
+.btns{display:flex;gap:10px;margin-top:12px}
+button{flex:1;font-size:17px;font-weight:700;padding:14px;border:0;border-radius:10px;color:#fff;cursor:pointer}
+button:disabled{opacity:.5;cursor:wait}
+button:focus-visible,input:focus-visible{outline:3px solid var(--warn);outline-offset:2px}
+#bin{background:var(--in)} #bout{background:var(--out)}
+.ghost{background:transparent;color:var(--text);border:1px solid var(--line)}
+.msg{margin:12px 0 0;font-size:15px;font-weight:600;min-height:1.4em}
+.msg.ok{color:var(--ok)} .msg.warn{color:var(--warn)} .msg.bad{color:var(--bad)}
+#modebox{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Attendance</h1>
+  <p class="sub">Enter your ID and PIN, then tap Time in or Time out. A selfie is taken automatically.</p>
+
+  <div class="card">
+    <div class="row">
+      <div><label for="emp">Employee ID</label><input id="emp" autocomplete="off" autocapitalize="characters" placeholder="E001"></div>
+      <div><label for="pin">PIN</label><input id="pin" type="password" inputmode="numeric" autocomplete="off" placeholder="••••"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <p id="loc" class="loc warn">Getting your location…</p>
+    <video id="cam" autoplay playsinline muted></video>
+    <div class="btns">
+      <button id="bin">Time in</button>
+      <button id="bout">Time out</button>
+    </div>
+    <p id="msg" class="msg"></p>
+  </div>
+
+  <div id="modebox" class="card">
+    <p style="margin:0 0 10px"><strong>You’re not at a work site.</strong> Where are you working from?</p>
+    <label for="reason">Reason or client name</label>
+    <input id="reason" placeholder="e.g. Working from home, Client visit at Subic">
+    <div class="btns">
+      <button id="mremote" style="background:var(--in)">Remote</button>
+      <button id="mfield" style="background:var(--out)">Field</button>
+    </div>
+    <div class="btns"><button id="mcancel" class="ghost">Cancel</button></div>
+  </div>
+</div>
+
+<script>
+// Paste your Apps Script web app link between the quotes (it ends in /exec)
+const API_URL = "PASTE_YOUR_APPS_SCRIPT_URL_HERE";
+
+const $ = id => document.getElementById(id);
+let pos = null, pending = null, busy = false;
+
+try { $('emp').value = localStorage.getItem('empId') || ''; } catch (e) {}
+let deviceId = '';
+try {
+  deviceId = localStorage.getItem('devId') || '';
+  if (!deviceId) {
+    deviceId = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(36).slice(2);
+    localStorage.setItem('devId', deviceId);
+  }
+} catch (e) {}
+
+function msg(t, k){ const m = $('msg'); m.textContent = t; m.className = 'msg ' + (k || ''); }
+function setLoc(t, k){ const l = $('loc'); l.textContent = t; l.className = 'loc ' + k; }
+function setBusy(b){ busy = b; ['bin','bout','mremote','mfield'].forEach(i => $(i).disabled = b); }
+
+function startGPS(){
+  if (!navigator.geolocation){ setLoc('This device can’t share its location.', 'bad'); return; }
+  navigator.geolocation.watchPosition(p => {
+    pos = { lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy) };
+    setLoc('Location ready (accuracy ±' + pos.acc + ' m)' + (pos.acc > 100 ? ' – weak signal, wait a few seconds' : ''), pos.acc > 100 ? 'warn' : 'ok');
+  }, () => {
+    pos = null;
+    setLoc('Location is blocked. Allow location for this site in your browser settings, then reload.', 'bad');
+  }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+}
+
+async function startCam(){
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+    $('cam').srcObject = s;
+  } catch (e) {
+    msg('Camera is blocked. Allow camera for this site in your browser settings, then reload.', 'bad');
+  }
+}
+
+function snap(){
+  const v = $('cam');
+  if (!v.videoWidth) return null;
+  const w = 480, h = Math.round(v.videoHeight * w / v.videoWidth);
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d');
+  x.drawImage(v, 0, 0, w, h);
+  x.fillStyle = 'rgba(0,0,0,.55)'; x.fillRect(0, h - 26, w, 26);
+  x.fillStyle = '#fff'; x.font = '14px sans-serif';
+  x.fillText(new Date().toLocaleString('en-PH'), 8, h - 8);
+  return c.toDataURL('image/jpeg', 0.6);
+}
+
+async function send(type, mode, reason){
+  if (busy) return;
+  const id = $('emp').value.trim().toUpperCase(), pin = $('pin').value.trim();
+  if (API_URL.startsWith('PASTE')) return msg('Setup isn’t finished: the Apps Script link is missing in index.html.', 'bad');
+  if (!id || !pin) return msg('Enter your Employee ID and PIN.', 'warn');
+  if (!pos) return msg('Still waiting for your location. Try again in a few seconds.', 'warn');
+  if (!pending || pending.type !== type){
+    const img = snap();
+    if (!img) return msg('The camera isn’t ready yet. Try again in a moment.', 'warn');
+    pending = { type: type, img: img };
+  }
+  setBusy(true); msg('Sending…', '');
+  try {
+    const r = await fetch(API_URL, { method: 'POST', body: JSON.stringify({
+      action: 'log', employeeId: id, pin: pin, type: type,
+      lat: pos.lat, lng: pos.lng, accuracy: pos.acc,
+      mode: mode || '', reason: reason || '', deviceId: deviceId, selfie: pending.img
+    })});
+    const d = await r.json();
+    if (d.needMode){
+      $('modebox').style.display = 'block';
+      msg('Choose where you’re working from.', 'warn');
+    } else if (d.ok){
+      try { localStorage.setItem('empId', id); } catch (e) {}
+      $('modebox').style.display = 'none'; $('reason').value = '';
+      pending = null; $('pin').value = '';
+      msg(d.message || 'Saved.', d.status === 'FLAGGED' ? 'warn' : 'ok');
+    } else {
+      pending = null;
+      msg(d.error || 'Something went wrong. Try again.', 'bad');
+    }
+  } catch (e) {
+    msg('No connection. Check your signal and try again.', 'bad');
+  }
+  setBusy(false);
+}
+
+$('bin').onclick  = () => send('IN');
+$('bout').onclick = () => send('OUT');
+function pickMode(m){
+  const reason = $('reason').value.trim();
+  if (!reason) return msg('Enter a reason or client name first.', 'warn');
+  send(pending ? pending.type : 'IN', m, reason);
+}
+$('mremote').onclick = () => pickMode('Remote');
+$('mfield').onclick  = () => pickMode('Field');
+$('mcancel').onclick = () => { pending = null; $('modebox').style.display = 'none'; msg('Cancelled.', ''); };
+
+startGPS(); startCam();
+</script>
+</body>
+</html>
