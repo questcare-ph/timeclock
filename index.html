@@ -159,7 +159,7 @@ async function send(type, mode, reason){
       msg(d.error || 'Something went wrong. Try again.', 'bad');
     }
   } catch (e) {
-    msg('No connection. Check your signal and try again.', 'bad');
+    msg('Could not reach the server: ' + e.message, 'bad');
   }
   setBusy(false);
 }
